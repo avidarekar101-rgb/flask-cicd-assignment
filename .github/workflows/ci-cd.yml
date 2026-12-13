@@ -118,7 +118,7 @@ jobs:
                 "docker pull \($image)",
                 "docker rm -f flask-cicd-app || true",
                 "docker run -d --name flask-cicd-app --restart unless-stopped -p 5000:5000 \($image)",
-                "curl --fail --retry 10 --retry-delay 3 --retry-connrefused http://localhost:5000/health",
+                "curl --fail --retry 15 --retry-delay 3 --retry-all-errors --connect-timeout 5 --max-time 10 http://localhost:5000/health",
                 "docker ps"
               ]
             }' > ssm-parameters.json
