@@ -82,4 +82,75 @@ jobs:
             --image-ids imageTag=latest \
             --region "${{ vars.AWS_REGION }}"
 
+  deploy:
+    name: Deploy Flask Application to EC2
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          audience: sts.amazonaws.com
+
+      - name: Deploy Application Using AWS SSM
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account --output text)
+
+          REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          IMAGE_URI="$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+          jq -n --arg region "$AWS_REGION" \
+            --arg registry "$REGISTRY" \
+            --arg image "$IMAGE_URI" \
+            '{
+              commands: [
+                "set -e",
+                "aws ecr get-login-password --region \($region) | docker login --username AWS --password-stdin \($registry)",
+                "docker pull \($image)",
+                "docker rm -f flask-cicd-app || true",
+                "docker run -d --name flask-cicd-app --restart unless-stopped -p 5000:5000 \($image)",
+                "curl --fail --retry 10 --retry-delay 3 --retry-connrefused http://localhost:5000/health",
+                "docker ps"
+              ]
+            }' > ssm-parameters.json
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters file://ssm-parameters.json \
+            --region "$AWS_REGION" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM Command ID: $COMMAND_ID"
+
+          if ! aws ssm wait command-executed \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$EC2_INSTANCE_ID" \
+            --region "$AWS_REGION"; then
+
+            aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --region "$AWS_REGION"
+
+            exit 1
+          fi
+
+          aws ssm get-command-invocation \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$EC2_INSTANCE_ID" \
+            --region "$AWS_REGION"
+
+          echo "Deployment completed successfully"
+
 
